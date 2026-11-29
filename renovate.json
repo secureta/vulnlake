@@ -5,7 +5,7 @@
     "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Asia/Tokyo",
-  "schedule": ["* 0-6 * * *"],
+  "schedule": ["at any time"],
   "prConcurrentLimit": 1,
   "branchConcurrentLimit": 1,
   "minimumReleaseAge": "1 day",
