@@ -1,0 +1,5 @@
+# actionlint v1.7.12 は ubuntu-26.04-arm を組み込みラベルとして未サポートのため、
+# 上流の actionlint が対応するまでの一時的な回避策として許可する。
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm
