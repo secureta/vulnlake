@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import pyarrow as pa
@@ -180,36 +181,56 @@ def write_parquet(table: pa.Table, path: Path) -> None:
 
 
 RELEASES_URL = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=10"
+_MAX_RELEASE_PAGES = 10
 _BASELINE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_all_CVEs_at_midnight\.zip\.zip$")
 _RECORD_NAME = re.compile(r"CVE-(\d{4})-\d{4,}\.json$")
+
+
+def _next_releases_url(resp: httpx.Response) -> str | None:
+    """GitHub API の Link ヘッダから api.github.com の次ページ URL を取り出す。"""
+    next_url = resp.links.get("next", {}).get("url")
+    if not isinstance(next_url, str):
+        return None
+    parsed = urlparse(next_url)
+    if parsed.scheme != "https" or parsed.netloc != "api.github.com":
+        return None
+    return next_url
 
 
 def latest_baseline() -> tuple[date, str]:
     """直近リリース一覧から最新の baseline zip の (日付, ダウンロード URL) を返す。
 
     日次の at_end_of_day リリースは差分 zip のみで baseline zip を含まないため、
-    releases/latest ではなく直近リリース一覧を走査して最新の baseline を選ぶ。
+    releases/latest ではなくリリース一覧をページング走査して最新の baseline を選ぶ。
     """
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"  # API レート制限の回避 (任意)
-    resp = httpx.get(RELEASES_URL, headers=headers, follow_redirects=True, timeout=60)
-    resp.raise_for_status()
-    best: tuple[date, str] | None = None
-    for release in resp.json():
-        if release.get("draft") or release.get("prerelease"):
-            continue
-        for asset in release.get("assets") or []:
-            m = _BASELINE_NAME.match(asset.get("name") or "")
-            url = asset.get("browser_download_url")
-            if not m or not url:
+    url: str | None = RELEASES_URL
+    for _ in range(_MAX_RELEASE_PAGES):
+        if not url:
+            break
+        resp = httpx.get(url, headers=headers, follow_redirects=True, timeout=60)
+        resp.raise_for_status()
+        best: tuple[date, str] | None = None
+        for release in resp.json():
+            if release.get("draft") or release.get("prerelease"):
                 continue
-            d = date.fromisoformat(m.group(1))
-            if best is None or d > best[0]:
-                best = (d, url)
-    if best is not None:
-        return best
+            for asset in release.get("assets") or []:
+                m = _BASELINE_NAME.match(asset.get("name") or "")
+                download_url = asset.get("browser_download_url")
+                if not m or not download_url:
+                    continue
+                try:
+                    d = date.fromisoformat(m.group(1))
+                except ValueError:
+                    continue
+                if best is None or d > best[0]:
+                    best = (d, download_url)
+        if best is not None:
+            return best
+        url = _next_releases_url(resp)
     raise RuntimeError("直近リリースに baseline zip が見つからない")
 
 
