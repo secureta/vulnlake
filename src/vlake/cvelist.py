@@ -179,28 +179,38 @@ def write_parquet(table: pa.Table, path: Path) -> None:
     pq.write_table(table, path, compression="zstd")
 
 
-RELEASES_LATEST_URL = (
-    "https://api.github.com/repos/CVEProject/cvelistV5/releases/latest"
-)
+RELEASES_URL = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=10"
 _BASELINE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_all_CVEs_at_midnight\.zip\.zip$")
 _RECORD_NAME = re.compile(r"CVE-(\d{4})-\d{4,}\.json$")
 
 
 def latest_baseline() -> tuple[date, str]:
-    """最新リリースの baseline zip の (日付, ダウンロード URL) を返す。"""
+    """直近リリース一覧から最新の baseline zip の (日付, ダウンロード URL) を返す。
+
+    日次の at_end_of_day リリースは差分 zip のみで baseline zip を含まないため、
+    releases/latest ではなく直近リリース一覧を走査して最新の baseline を選ぶ。
+    """
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"  # API レート制限の回避 (任意)
-    resp = httpx.get(
-        RELEASES_LATEST_URL, headers=headers, follow_redirects=True, timeout=60
-    )
+    resp = httpx.get(RELEASES_URL, headers=headers, follow_redirects=True, timeout=60)
     resp.raise_for_status()
-    for asset in resp.json().get("assets", []):
-        m = _BASELINE_NAME.match(asset.get("name", ""))
-        if m:
-            return date.fromisoformat(m.group(1)), asset["browser_download_url"]
-    raise RuntimeError("最新リリースに baseline zip が見つからない")
+    best: tuple[date, str] | None = None
+    for release in resp.json():
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        for asset in release.get("assets") or []:
+            m = _BASELINE_NAME.match(asset.get("name") or "")
+            url = asset.get("browser_download_url")
+            if not m or not url:
+                continue
+            d = date.fromisoformat(m.group(1))
+            if best is None or d > best[0]:
+                best = (d, url)
+    if best is not None:
+        return best
+    raise RuntimeError("直近リリースに baseline zip が見つからない")
 
 
 def download(url: str, dest: Path) -> None:
